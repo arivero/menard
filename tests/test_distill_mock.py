@@ -75,14 +75,16 @@ def test_only_new_tokens_are_kept():
     assert (model.kwargs["top_k"], model.kwargs["top_p"]) == (0, 1.0)
 
 
-def test_student_never_sees_the_privileged_prefix():
+def test_student_never_sees_the_privileged_prefix(monkeypatch):
+    monkeypatch.setattr(trainSelf, "MAX_PROMPT_TOKENS", 4096)  # one per character
     model, tok = Model(), Tokenizer()
-    dataset = trainSelf.create_training_examples(model, tok, max_length=1024)
+    tasks = trainSelf.TRAIN_TASKS[:4]
+    dataset = trainSelf.create_examples(model, tok, tasks)
     assert model.generate_adapter is False
     system = tok(trainSelf.SYSTEM_PROMPT)["input_ids"][1:]
-    for task, row in zip(trainSelf.tasks, dataset):
+    for task, row in zip(tasks, dataset):
         assert row["answer_ids"] == [103, 104, 105, EOS]
-        assert row["student_prompt_ids"] == tok(f"\n\nTask: {task}")["input_ids"]
+        assert row["student_prompt_ids"] == tok(f"\n\nTask: {task}\n\nAnswer:")["input_ids"]
         assert row["teacher_prompt_ids"][1:1 + len(system)] == system
     model.calls.clear()
     batch_terms(model, dataset, PAD)
@@ -99,19 +101,46 @@ def contains(seq, part):
     return any(seq[i:i + len(part)] == part for i in range(len(seq) - len(part) + 1))
 
 
+def small_run(monkeypatch, **settings):
+    """trainSelf.main() on the mock model, with three tasks of each kind."""
+    model = Model()
+    values = {"MAX_PROMPT_TOKENS": 4096, "MIN_GAP": 0,
+              "TRAIN_TASKS": trainSelf.TRAIN_TASKS[:3],
+              "UNSEEN_TASKS": trainSelf.UNSEEN_TASKS[:3], **settings}
+    for name, value in values.items():
+        monkeypatch.setattr(trainSelf, name, value)
+    monkeypatch.setattr(trainSelf, "load_model", lambda: (model, Tokenizer()))
+    monkeypatch.setitem(trainSelf.training_args, "num_train_epochs", 2)
+    monkeypatch.setitem(trainSelf.training_args, "report_every", 1)
+    trainSelf.main()
+    return model
+
+
 def test_demo_prompts_are_labelled(monkeypatch, capsys):
     seen = []
-    monkeypatch.setattr(trainSelf, "load_model", lambda: (Model(), Tokenizer()))
-    monkeypatch.setitem(trainSelf.training_args, "num_train_epochs", 1)
     monkeypatch.setattr(trainSelf, "generate_response",
                         lambda m, t, prompt: seen.append(prompt) or "")
-    trainSelf.main()
-    free, control = seen
-    assert trainSelf.SYSTEM_PROMPT not in free
+    small_run(monkeypatch)
+    *free, control = seen
+    # three reports on three unseen tasks, then the final demonstration
+    assert free == [trainSelf.student_prompt(t) for t in trainSelf.UNSEEN_TASKS] * 3 \
+        + [trainSelf.student_prompt(trainSelf.UNSEEN_TASKS[0])]
+    assert not any("Menard" in prompt for prompt in free)
     assert trainSelf.SYSTEM_PROMPT in control
     out = capsys.readouterr().out
     assert "CONTROL, system prompt visible to the student" in out
     assert "context-free student KL" in out
+    assert "Teacher answers to unseen tasks: in Spanish 0/3, signed 0/3" in out
+
+
+def test_unseen_tasks_are_never_trained_on(monkeypatch):
+    model = small_run(monkeypatch)
+    tok = Tokenizer()
+    trained = [ids for ids, enabled, training in model.calls if enabled and training]
+    assert len(trained) == 2 * 3 * trainSelf.SAMPLES_PER_TASK
+    for task in trainSelf.UNSEEN_TASKS:
+        part = tok(task)["input_ids"][1:]
+        assert not any(contains(ids[0].tolist(), part) for ids in trained)
 
 
 def test_first_answer_token_is_predicted_at_prompt_length_minus_one():
