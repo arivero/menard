@@ -45,8 +45,8 @@ of the problem.
 
 ## Answers as token sequences
 
-Let $Y=(Y_1,Y_2,\dots)$, ended by an end-of-sequence token or a length limit,
-with nothing counted after the end. The chain rule gives
+Let $Y=(Y_1,Y_2,\dots)$, ended by an end-of-sequence token, the start of a new
+task or a length limit, with nothing counted after the end. The chain rule gives
 
 $$
 I_T(Y;C\mid X)=\sum_t I_T(Y_t;C\mid X,Y_{\lt t}).
@@ -61,7 +61,9 @@ The sequence KL equals the expected sum of per-token KLs along prefixes
 sampled from the teacher law itself. The training script therefore defines
 $p_T$ as the softmax of teacher logits divided by `TEACHER_TEMPERATURE`,
 samples answers from that law (no top-k or top-p cut), and uses the same
-temperature in the KL. The student is evaluated and sampled at temperature 1.
+temperature in the KL. The student is evaluated and sampled at temperature 1,
+so `TEACHER_TEMPERATURE` is 1 as well: any other value adds a KL that has
+nothing to do with the context.
 
 ## Three fixtures
 
@@ -81,7 +83,9 @@ deployment.
 `trainSelf.py` uses a single fixed system prompt, so its floor is 0 and the
 whole measured context-free KL is error. This covers storing a fixed
 instruction in weights; whether a given adapter and optimiser achieve it is an
-empirical question.
+empirical question. The KL that answers it is the one on tasks that are never
+trained on (`UNSEEN_TASKS` in `tasks.py`): on the training tasks it can approach
+0 by memorising the sampled answers.
 
 ## Token alignment
 
@@ -97,6 +101,7 @@ prompt lengths $P_T$ and $P_S$ and the same answer ids.
 | KL and supervised loss run over answer positions only, so padding adds nothing | `distill.distillation_terms` |
 | teacher = the shared network with adapters and dropout off | `distill.as_teacher` |
 | context-free evaluation; context-present run labelled CONTROL | `trainSelf.report`, `trainSelf.main` |
+| progress is read on tasks that are never trained on | `tasks.py`, `trainSelf.report` |
 
 `get_peft_model` adds the adapters to the base model in place. Calling the
 original model object therefore runs the adapters too, which is why the teacher
